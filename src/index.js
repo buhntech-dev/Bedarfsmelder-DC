@@ -248,13 +248,11 @@ async function playDiscordVoiceAnnouncement(text, preferredChannelId = null) {
     const category = await getWebVoiceCategory(guild, false);
     for (const channel of channels.values()) {
       if (!channel || !channel.isVoiceBased()) continue;
-      // In Website-Sprachkanälen, bereits vom Bot betretene Calls und
-      // aktive Calls mit Teilnehmern erhalten die Ansage.
-      const botAlreadyInChannel = discordVoicePlayers.has(channel.id) &&
-        discordVoicePlayers.get(channel.id).connection.state.status !== VoiceConnectionStatus.Destroyed;
-      const isWebsiteChannel = !!category && channel.parentId === category.id;
-      const hasPeopleInCall = channel.members?.some(member => !member.user.bot) || false;
-      if (isWebsiteChannel || botAlreadyInChannel || hasPeopleInCall) channelIds.add(channel.id);
+      // Der Ausführungsort des Slash-Befehls ist egal:
+      // Jede Sprachverbindung auf diesem Discord-Server erhält die Ansage.
+      // So funktioniert es auch, wenn der Befehl in einem beliebigen Textkanal,
+      // per Website oder über die Leitstelle ausgelöst wird.
+      channelIds.add(channel.id);
     }
   } catch (error) {
     console.error("[VOICE TTS] Discord-Sprachkanäle konnten nicht ermittelt werden:", error);
