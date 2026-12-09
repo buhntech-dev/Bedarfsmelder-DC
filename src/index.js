@@ -7,10 +7,11 @@ const {
 } = require("discord.js");
 const {
   joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus,
-  VoiceConnectionStatus, entersState
+  VoiceConnectionStatus, entersState, StreamType
 } = require("@discordjs/voice");
 const googleTTS = require("google-tts-api");
-const { Readable } = require("node:stream");
+const { spawn } = require("node:child_process");
+const ffmpegPath = require("ffmpeg-static");
 
 const app = express();
 const allowedOrigins = (process.env.WEB_ALLOWED_ORIGINS || "https://buhntech-dev.github.io")
@@ -188,7 +189,7 @@ async function playInDiscordVoiceChannel(channelId, text) {
       channelId: channel.id,
       guildId: channel.guild.id,
       adapterCreator: channel.guild.voiceAdapterCreator,
-      selfDeaf: true
+      selfDeaf: false
     });
     state = { connection, player: createAudioPlayer() };
     connection.subscribe(state.player);
@@ -202,14 +203,26 @@ async function playInDiscordVoiceChannel(channelId, text) {
       slow: false,
       host: "https://translate.google.com"
     });
-    // Audio-URL zuerst abrufen: createAudioResource erwartet einen Stream,
-    // keinen direkten HTTP-URL-String als Dateipfad.
+    // Google liefert MP3. FFmpeg wandelt es in Discord-kompatibles
+    // 48-kHz-Stereo-PCM um, damit die Ansage zuverlässig hörbar ist.
     const response = await fetch(url);
     if (!response.ok || !response.body) {
       throw new Error("KI-Sprachausgabe konnte nicht geladen werden (HTTP " + response.status + ").");
     }
-    const audioStream = Readable.fromWeb(response.body);
-    const resource = createAudioResource(audioStream);
+    if (!ffmpegPath) throw new Error("FFmpeg wurde auf dem Server nicht gefunden.");
+    const ffmpeg = spawn(ffmpegPath, [
+      "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+      "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"
+    ], { stdio: ["pipe", "pipe", "pipe"] });
+    let ffmpegError = "";
+    ffmpeg.stderr.on("data", data => { ffmpegError += data.toString(); });
+    ffmpeg.on("error", error => console.error("[FFMPEG]", error));
+    response.body.pipeTo(new WritableStream({
+      write(chunk) { if (!ffmpeg.stdin.destroyed) ffmpeg.stdin.write(Buffer.from(chunk)); },
+      close() { ffmpeg.stdin.end(); },
+      abort(error) { ffmpeg.stdin.destroy(error); }
+    })).catch(error => ffmpeg.stdin.destroy(error));
+    const resource = createAudioResource(ffmpeg.stdout, { inputType: StreamType.Raw });
     const finished = new Promise((resolve, reject) => {
       const onIdle = () => { cleanup(); resolve(); };
       const onError = error => { cleanup(); reject(error); };
@@ -231,12 +244,17 @@ async function playDiscordVoiceAnnouncement(text, preferredChannelId = null) {
   if (preferredChannelId) channelIds.add(preferredChannelId);
   try {
     const guild = await client.guilds.fetch(GUILD_ID);
+    const channels = await guild.channels.fetch();
     const category = await getWebVoiceCategory(guild, false);
-    if (category) {
-      const channels = await guild.channels.fetch();
-      for (const channel of channels.values()) {
-        if (channel && channel.isVoiceBased() && channel.parentId === category.id) channelIds.add(channel.id);
-      }
+    for (const channel of channels.values()) {
+      if (!channel || !channel.isVoiceBased()) continue;
+      // In Website-Sprachkanälen, bereits vom Bot betretene Calls und
+      // aktive Calls mit Teilnehmern erhalten die Ansage.
+      const botAlreadyInChannel = discordVoicePlayers.has(channel.id) &&
+        discordVoicePlayers.get(channel.id).connection.state.status !== VoiceConnectionStatus.Destroyed;
+      const isWebsiteChannel = !!category && channel.parentId === category.id;
+      const hasPeopleInCall = channel.members?.some(member => !member.user.bot) || false;
+      if (isWebsiteChannel || botAlreadyInChannel || hasPeopleInCall) channelIds.add(channel.id);
     }
   } catch (error) {
     console.error("[VOICE TTS] Discord-Sprachkanäle konnten nicht ermittelt werden:", error);
