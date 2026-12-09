@@ -202,11 +202,24 @@ async function playInDiscordVoiceChannel(channelId, text) {
 }
 
 async function playDiscordVoiceAnnouncement(text) {
-  if (!VOICE_CHANNEL_IDS.length) {
-    console.warn("[VOICE TTS] Keine Discord-Sprachkanäle konfiguriert. VOICE_CHANNEL_IDS setzen.");
+  const channelIds = new Set(VOICE_CHANNEL_IDS);
+  try {
+    const guild = await client.guilds.fetch(GUILD_ID);
+    const category = await getWebVoiceCategory(guild, false);
+    if (category) {
+      const channels = await guild.channels.fetch();
+      for (const channel of channels.values()) {
+        if (channel && channel.isVoiceBased() && channel.parentId === category.id) channelIds.add(channel.id);
+      }
+    }
+  } catch (error) {
+    console.error("[VOICE TTS] Discord-Sprachkanäle konnten nicht ermittelt werden:", error);
+  }
+  if (!channelIds.size) {
+    console.warn("[VOICE TTS] Keine Discord-Sprachkanäle konfiguriert oder in Website-Sprachkanäle gefunden.");
     return;
   }
-  for (const channelId of VOICE_CHANNEL_IDS) {
+  for (const channelId of channelIds) {
     try {
       await playInDiscordVoiceChannel(channelId, text);
     } catch (error) {
