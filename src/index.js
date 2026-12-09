@@ -596,7 +596,7 @@ client.on("interactionCreate", async interaction => {
           .filter(Boolean)
           .map(funk => vehicles.find(v => v.funkrufname === funk))
           .filter(Boolean)
-          .map(v => ({ funkrufname: v.funkrufname, name: v.name }))
+          .map(v => ({ funkrufname: v.funkrufname, name: v.name })),
         voiceChannelId: interaction.member?.voice?.channelId || null
       }, "Discord /alarm");
       return interaction.editReply("✅ Alarm wurde verarbeitet: Sprachkanäle und Meldekanal.");
