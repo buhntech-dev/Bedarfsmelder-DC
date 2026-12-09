@@ -5,6 +5,11 @@ const {
   Client, GatewayIntentBits, SlashCommandBuilder, SlashCommandSubcommandBuilder,
   REST, Routes, ChannelType
 } = require("discord.js");
+const {
+  joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus,
+  VoiceConnectionStatus, entersState
+} = require("@discordjs/voice");
+const googleTTS = require("google-tts-api");
 
 const app = express();
 const allowedOrigins = (process.env.WEB_ALLOWED_ORIGINS || "https://buhntech-dev.github.io")
@@ -73,6 +78,8 @@ const alarmHistory = [];
 const fivemAlarmEvents = [];
 const FIVEM_API_SECRET = process.env.FIVEM_API_SECRET;
 const webVoiceListeners = new Map();
+const discordVoicePlayers = new Map();
+let discordVoiceQueue = Promise.resolve();
 const liveVoicePeers = new Map();
 async function isWebVoiceChannel(channelId) {
   if (VOICE_CHANNEL_IDS.includes(channelId)) return true;
@@ -138,6 +145,76 @@ async function sendAnnouncementMessage(body, announcement, source) {
     throw new Error("Sprachdurchsage wurde ausgelöst, aber Nachricht im Meldekanal fehlgeschlagen: " + error.message);
   }
 }
+function splitSpeech(text, maxLength = 180) {
+  const words = String(text).replace(/\\s+/g, " ").trim().split(" ");
+  const chunks = [];
+  let current = "";
+  for (const word of words) {
+    if ((current + " " + word).trim().length > maxLength && current) {
+      chunks.push(current);
+      current = word;
+    } else current = (current + " " + word).trim();
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+async function playInDiscordVoiceChannel(channelId, text) {
+  const channel = await client.channels.fetch(channelId);
+  if (!channel || !channel.isVoiceBased() || !channel.guild) {
+    console.warn("[VOICE TTS] Kein gültiger Sprachkanal: " + channelId);
+    return;
+  }
+  let state = discordVoicePlayers.get(channelId);
+  if (!state || state.connection.state.status === VoiceConnectionStatus.Destroyed) {
+    const connection = joinVoiceChannel({
+      channelId: channel.id,
+      guildId: channel.guild.id,
+      adapterCreator: channel.guild.voiceAdapterCreator,
+      selfDeaf: true
+    });
+    state = { connection, player: createAudioPlayer() };
+    connection.subscribe(state.player);
+    connection.on("error", error => console.error("[VOICE CONNECTION]", error));
+    discordVoicePlayers.set(channelId, state);
+  }
+  await entersState(state.connection, VoiceConnectionStatus.Ready, 15000);
+  for (const chunk of splitSpeech(text)) {
+    const url = googleTTS.getAudioUrl(chunk, {
+      lang: "de",
+      slow: false,
+      host: "https://translate.google.com"
+    });
+    const resource = createAudioResource(url);
+    const finished = new Promise((resolve, reject) => {
+      const onIdle = () => { cleanup(); resolve(); };
+      const onError = error => { cleanup(); reject(error); };
+      const cleanup = () => {
+        state.player.off(AudioPlayerStatus.Idle, onIdle);
+        state.player.off("error", onError);
+      };
+      state.player.once(AudioPlayerStatus.Idle, onIdle);
+      state.player.once("error", onError);
+    });
+    state.player.play(resource);
+    await finished;
+  }
+}
+
+async function playDiscordVoiceAnnouncement(text) {
+  if (!VOICE_CHANNEL_IDS.length) {
+    console.warn("[VOICE TTS] Keine Discord-Sprachkanäle konfiguriert. VOICE_CHANNEL_IDS setzen.");
+    return;
+  }
+  for (const channelId of VOICE_CHANNEL_IDS) {
+    try {
+      await playInDiscordVoiceChannel(channelId, text);
+    } catch (error) {
+      console.error("[VOICE TTS] Ansage in Kanal " + channelId + " fehlgeschlagen:", error);
+    }
+  }
+}
+
 async function queueAlarm(body, source = "Webhook") {
   const announcement = makeAnnouncement(body);
   if (!announcement || announcement.length < 10) throw new Error("Die Einsatzmeldung ist leer.");
@@ -152,6 +229,7 @@ async function queueAlarm(body, source = "Webhook") {
     console.log("[ALARM] #" + alarmCount + " von " + source + ": " + announcement);
     await broadcastWebAlarm(body, announcement, source);
     await sendAnnouncementMessage(body, announcement, source);
+    await playDiscordVoiceAnnouncement(announcement);
   });
   alarmQueue = task.catch(() => {});
   return task;
