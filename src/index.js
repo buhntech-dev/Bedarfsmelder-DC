@@ -10,6 +10,7 @@ const {
   VoiceConnectionStatus, entersState
 } = require("@discordjs/voice");
 const googleTTS = require("google-tts-api");
+const { Readable } = require("node:stream");
 
 const app = express();
 const allowedOrigins = (process.env.WEB_ALLOWED_ORIGINS || "https://buhntech-dev.github.io")
@@ -55,6 +56,22 @@ async function createWebsiteVoiceChannel(guild, name) {
   // Discord kann bestimmte automatisch gesetzte Kanal-Themen ablehnen.
   // Die Website erkennt diese Kanäle ausschließlich über die Kategorie.
   return guild.channels.create({ name, type: ChannelType.GuildVoice, parent: category.id });
+}
+
+async function getInteractionVoiceChannelId(interaction) {
+  if (!interaction.guild) return null;
+  const cachedState = interaction.guild.voiceStates.cache.get(interaction.user.id);
+  if (cachedState?.channelId) return cachedState.channelId;
+  if (interaction.member?.voice?.channelId) return interaction.member.voice.channelId;
+  try {
+    const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
+    return member.voice?.channelId ||
+      interaction.guild.voiceStates.cache.get(interaction.user.id)?.channelId ||
+      null;
+  } catch (error) {
+    console.warn("[VOICE TTS] Sprachkanal des Befehlsnutzers konnte nicht ermittelt werden:", error.message);
+    return null;
+  }
 }
 
 async function memberHasCommandRole(interaction) {
@@ -185,7 +202,14 @@ async function playInDiscordVoiceChannel(channelId, text) {
       slow: false,
       host: "https://translate.google.com"
     });
-    const resource = createAudioResource(url);
+    // Audio-URL zuerst abrufen: createAudioResource erwartet einen Stream,
+    // keinen direkten HTTP-URL-String als Dateipfad.
+    const response = await fetch(url);
+    if (!response.ok || !response.body) {
+      throw new Error("KI-Sprachausgabe konnte nicht geladen werden (HTTP " + response.status + ").");
+    }
+    const audioStream = Readable.fromWeb(response.body);
+    const resource = createAudioResource(audioStream);
     const finished = new Promise((resolve, reject) => {
       const onIdle = () => { cleanup(); resolve(); };
       const onError = error => { cleanup(); reject(error); };
@@ -557,6 +581,7 @@ client.on("interactionCreate", async interaction => {
     const hasCommandRole = await memberHasCommandRole(interaction);
     if (!hasCommandRole) return interaction.reply({ content: "❌ Du benötigst die freigeschaltete Rolle, um diesen Befehl zu benutzen.", ephemeral: true });
   }
+  const callerVoiceChannelId = await getInteractionVoiceChannelId(interaction);
   await interaction.deferReply({ ephemeral: true });
   try {
     if (interaction.commandName === "auto") {
@@ -597,7 +622,7 @@ client.on("interactionCreate", async interaction => {
           .map(funk => vehicles.find(v => v.funkrufname === funk))
           .filter(Boolean)
           .map(v => ({ funkrufname: v.funkrufname, name: v.name })),
-        voiceChannelId: interaction.member?.voice?.channelId || null
+        voiceChannelId: callerVoiceChannelId
       }, "Discord /alarm");
       return interaction.editReply("✅ Alarm wurde verarbeitet: Sprachkanäle und Meldekanal.");
     }
@@ -607,7 +632,7 @@ client.on("interactionCreate", async interaction => {
         adresse: interaction.options.getString("adresse"),
         plz: interaction.options.getString("plz"),
         hinweis: interaction.options.getString("hinweis"),
-        voiceChannelId: interaction.member?.voice?.channelId || null
+        voiceChannelId: callerVoiceChannelId
       }, "Discord /voralarm");
       return interaction.editReply("🟠 Voralarm wurde ausgelöst.");
     }
@@ -615,7 +640,7 @@ client.on("interactionCreate", async interaction => {
       await queueAlarm({
         probealarm: true, stichwort: "Manueller Probealarm",
         meldebild: "Manuell ausgelöster Funktionstest",
-        voiceChannelId: interaction.member?.voice?.channelId || null
+        voiceChannelId: callerVoiceChannelId
       }, "Discord /probealarm");
       return interaction.editReply("✅ Probealarm wurde ausgelöst.");
     }
