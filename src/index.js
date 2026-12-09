@@ -219,13 +219,15 @@ async function playDiscordVoiceAnnouncement(text) {
     console.warn("[VOICE TTS] Keine Discord-Sprachkanäle konfiguriert oder in Website-Sprachkanäle gefunden.");
     return;
   }
-  for (const channelId of channelIds) {
+  // Alle Sprachkanäle gleichzeitig starten, damit ein langsamer Kanal
+  // die Ansage in den anderen Kanälen nicht verzögert.
+  await Promise.all([...channelIds].map(async channelId => {
     try {
       await playInDiscordVoiceChannel(channelId, text);
     } catch (error) {
       console.error("[VOICE TTS] Ansage in Kanal " + channelId + " fehlgeschlagen:", error);
     }
-  }
+  }));
 }
 
 async function queueAlarm(body, source = "Webhook") {
@@ -242,7 +244,11 @@ async function queueAlarm(body, source = "Webhook") {
     console.log("[ALARM] #" + alarmCount + " von " + source + ": " + announcement);
     await broadcastWebAlarm(body, announcement, source);
     await sendAnnouncementMessage(body, announcement, source);
-    await playDiscordVoiceAnnouncement(announcement);
+    // Die Sprachdurchsage darf die Alarm-Rückmeldung nicht blockieren.
+    // Sie läuft nach dem Versand der Discord-Meldung unabhängig im Hintergrund.
+    playDiscordVoiceAnnouncement(announcement).catch(error =>
+      console.error("[VOICE TTS] Hintergrundansage fehlgeschlagen:", error)
+    );
   });
   alarmQueue = task.catch(() => {});
   return task;
