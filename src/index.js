@@ -201,8 +201,10 @@ async function playInDiscordVoiceChannel(channelId, text) {
   }
 }
 
-async function playDiscordVoiceAnnouncement(text) {
+async function playDiscordVoiceAnnouncement(text, preferredChannelId = null) {
   const channelIds = new Set(VOICE_CHANNEL_IDS);
+  // Zusätzlich immer im Sprachkanal sprechen, in dem der Befehl ausgelöst wurde.
+  if (preferredChannelId) channelIds.add(preferredChannelId);
   try {
     const guild = await client.guilds.fetch(GUILD_ID);
     const category = await getWebVoiceCategory(guild, false);
@@ -246,7 +248,7 @@ async function queueAlarm(body, source = "Webhook") {
     await sendAnnouncementMessage(body, announcement, source);
     // Die Sprachdurchsage darf die Alarm-Rückmeldung nicht blockieren.
     // Sie läuft nach dem Versand der Discord-Meldung unabhängig im Hintergrund.
-    playDiscordVoiceAnnouncement(announcement).catch(error =>
+    playDiscordVoiceAnnouncement(announcement, body.voiceChannelId).catch(error =>
       console.error("[VOICE TTS] Hintergrundansage fehlgeschlagen:", error)
     );
   });
@@ -595,6 +597,7 @@ client.on("interactionCreate", async interaction => {
           .map(funk => vehicles.find(v => v.funkrufname === funk))
           .filter(Boolean)
           .map(v => ({ funkrufname: v.funkrufname, name: v.name }))
+        voiceChannelId: interaction.member?.voice?.channelId || null
       }, "Discord /alarm");
       return interaction.editReply("✅ Alarm wurde verarbeitet: Sprachkanäle und Meldekanal.");
     }
@@ -603,14 +606,16 @@ client.on("interactionCreate", async interaction => {
         voralarm: true,
         adresse: interaction.options.getString("adresse"),
         plz: interaction.options.getString("plz"),
-        hinweis: interaction.options.getString("hinweis")
+        hinweis: interaction.options.getString("hinweis"),
+        voiceChannelId: interaction.member?.voice?.channelId || null
       }, "Discord /voralarm");
       return interaction.editReply("🟠 Voralarm wurde ausgelöst.");
     }
     if (interaction.commandName === "probealarm") {
       await queueAlarm({
         probealarm: true, stichwort: "Manueller Probealarm",
-        meldebild: "Manuell ausgelöster Funktionstest"
+        meldebild: "Manuell ausgelöster Funktionstest",
+        voiceChannelId: interaction.member?.voice?.channelId || null
       }, "Discord /probealarm");
       return interaction.editReply("✅ Probealarm wurde ausgelöst.");
     }
